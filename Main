@@ -1,0 +1,175 @@
+from flask import Flask, request, jsonify, session
+from flask_sqlalchemy import SQLAlchemy
+from flask_cors import CORS
+from werkzeug.security import generate_password_hash, check_password_hash
+from datetime import datetime
+from functools import wraps
+import json
+from abc import ABC, abstractmethod
+from enum import Enum
+from typing import Dict, Any, Optional, List
+
+# ==================== APP INITIALIZATION ====================
+app = Flask(_name_)   # ✅ FIX
+app.secret_key = "dev-secret-key-change-in-production"
+
+app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///device_booking.db'
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+db = SQLAlchemy(app)
+CORS(app)
+
+# ==================== ENUMS ====================
+class UserRole(Enum):
+    ADMIN = "admin"
+    USER = "user"
+
+class DeviceStatus(Enum):
+    AVAILABLE = "available"
+    BOOKED = "booked"
+    MAINTENANCE = "maintenance"
+
+class BookingStatus(Enum):
+    CONFIRMED = "confirmed"
+    CHECKED_OUT = "checked_out"
+    CANCELLED = "cancelled"
+
+class AuditAction(Enum):
+    CREATE = "create"
+    UPDATE = "update"
+    DELETE = "delete"
+    LOGIN = "login"
+    LOGOUT = "logout"
+    BOOK = "book"
+    CHECKOUT = "checkout"
+
+# ==================== BASE MODEL ====================
+class BaseModel(db.Model, ABC):
+    _abstract_ = True   # ✅ FIX
+
+    id = db.Column(db.Integer, primary_key=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    @abstractmethod
+    def to_dict(self):
+        pass
+
+# ==================== MODELS ====================
+class User(BaseModel):
+    _tablename_ = "users"   # ✅ FIX
+
+    username = db.Column(db.String(80), unique=True, nullable=False, index=True)
+    email = db.Column(db.String(120), unique=True, nullable=False)
+    password_hash = db.Column(db.String(255), nullable=False)
+    role = db.Column(db.String(20), default=UserRole.USER.value)
+    is_active = db.Column(db.Boolean, default=True)
+
+    bookings = db.relationship("Booking", backref="user_obj", lazy=True)
+    audits = db.relationship("AuditLog", backref="user_obj", lazy=True)
+
+    def set_password(self, password):
+        self.password_hash = generate_password_hash(password)
+
+    def check_password(self, password):
+        return check_password_hash(self.password_hash, password)
+
+    def has_role(self, role):
+        return self.role == role.value
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "username": self.username,
+            "email": self.email,
+            "role": self.role
+        }
+
+class Device(BaseModel):
+    _tablename_ = "devices"   # ✅ FIX
+
+    name = db.Column(db.String(120), nullable=False)
+    device_type = db.Column(db.String(80), nullable=False)
+    serial_number = db.Column(db.String(100), unique=True, nullable=False)
+    status = db.Column(db.String(20), default=DeviceStatus.AVAILABLE.value)
+
+    bookings = db.relationship("Booking", backref="device_obj", lazy=True)
+
+    def is_available(self):
+        return self.status == DeviceStatus.AVAILABLE.value
+
+    def update_status(self, status):
+        self.status = status.value
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "name": self.name,
+            "type": self.device_type,
+            "serial": self.serial_number,
+            "status": self.status
+        }
+
+class Booking(BaseModel):
+    _tablename_ = "bookings"   # ✅ FIX
+
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    device_id = db.Column(db.Integer, db.ForeignKey("devices.id"), nullable=False)
+    start_time = db.Column(db.DateTime, nullable=False)
+    end_time = db.Column(db.DateTime, nullable=False)
+    purpose = db.Column(db.String(255), nullable=False)
+    status = db.Column(db.String(20), default=BookingStatus.CONFIRMED.value)
+
+    def update_status(self, status):
+        self.status = status.value
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "device": self.device_obj.name,
+            "user": self.user_obj.username,
+            "status": self.status
+        }
+
+class AuditLog(BaseModel):
+    _tablename_ = "audit_logs"   # ✅ FIX
+
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"))
+    action = db.Column(db.String(50))
+    entity_type = db.Column(db.String(50))
+    entity_id = db.Column(db.Integer)
+    changes = db.Column(db.Text)
+    ip_address = db.Column(db.String(45))
+
+    def to_dict(self):
+        return {
+            "action": self.action,
+            "entity": self.entity_type,
+            "user": self.user_obj.username if self.user_obj else "System"
+        }
+
+# ==================== INIT DB ====================
+def init_db():
+    with app.app_context():
+        db.create_all()
+
+        if not User.query.filter_by(username="admin").first():
+            admin = User(
+                username="admin",
+                email="admin@company.com",
+                role=UserRole.ADMIN.value   # ✅ FIX
+            )
+            admin.set_password("admin123")
+            db.session.add(admin)
+
+            db.session.add_all([
+                Device(name="Sony Camera", device_type="Camera", serial_number="CAM001"),
+                Device(name="Dell XPS", device_type="Laptop", serial_number="LAP001"),
+            ])
+            db.session.commit()
+
+# ==================== MAIN ====================
+if _name_ == "_main_":   # ✅ FIX
+    init_db()
+    print("🚀 Server running at http://localhost:5000")
+    app.run(debug=True)
